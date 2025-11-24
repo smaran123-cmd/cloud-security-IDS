@@ -1,0 +1,193 @@
+import os
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torchvision import datasets, transforms, models
+from torch.utils.data import DataLoader
+from sklearn.metrics import classification_report, confusion_matrix
+import matplotlib.pyplot as plt
+import seaborn as sns
+import numpy as np
+
+# ============================================================
+# 1. PATHS & BASIC SETTINGS
+# ============================================================
+
+DATA_DIR = "."
+TRAIN_DIR = os.path.join(DATA_DIR, "Training")
+TEST_DIR = os.path.join(DATA_DIR, "Testing")
+
+BATCH_SIZE = 32
+NUM_EPOCHS = 5
+LEARNING_RATE = 0.001
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {device}")
+
+# ============================================================
+# 2. DATA TRANSFORMS + DATALOADERS
+# ============================================================
+
+transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406],
+                         [0.229, 0.224, 0.225])
+])
+
+train_dataset = datasets.ImageFolder(TRAIN_DIR, transform=transform)
+test_dataset = datasets.ImageFolder(TEST_DIR, transform=transform)
+
+train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False)
+
+class_names = train_dataset.classes
+print(f"Detected Classes: {class_names}")
+
+# ============================================================
+# 3. RESNET18 MODEL (TRANSFER LEARNING)
+# ============================================================
+
+def create_resnet_model(num_classes):
+    model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+
+    for param in model.parameters():
+        param.requires_grad = False
+
+    in_features = model.fc.in_features
+    model.fc = nn.Linear(in_features, num_classes)
+
+    return model.to(device)
+
+
+# ============================================================
+# 4. TRAINING FUNCTION
+# ============================================================
+
+def train_model(model, dataloader, criterion, optimizer, epochs):
+    model.train()
+    for epoch in range(epochs):
+        running_loss = 0
+        correct = 0
+        total = 0
+
+        for images, labels in dataloader:
+            images = images.to(device)
+            labels = labels.to(device)
+
+            optimizer.zero_grad()
+            outputs = model(images)
+            loss = criterion(outputs, labels)
+            loss.backward()
+            optimizer.step()
+
+            running_loss += loss.item() * images.size(0)
+            _, preds = torch.max(outputs, 1)
+            correct += (preds == labels).sum().item()
+            total += labels.size(0)
+
+        epoch_loss = running_loss / len(dataloader.dataset)
+        epoch_acc = (correct / total) * 100
+        print(f"Epoch [{epoch+1}/{epochs}] | Loss: {epoch_loss:.4f} | Acc: {epoch_acc:.2f}%")
+
+
+# ============================================================
+# 5. EVALUATION FUNCTION
+# ============================================================
+
+def evaluate_model(model, dataloader, class_names):
+    model.eval()
+    y_true = []
+    y_pred = []
+
+    with torch.no_grad():
+        for images, labels in dataloader:
+            images = images.to(device)
+            labels = labels.to(device)
+
+            outputs = model(images)
+            _, preds = torch.max(outputs, 1)
+
+            y_true.extend(labels.cpu().numpy())
+            y_pred.extend(preds.cpu().numpy())
+
+    print("\nClassification Report:")
+    print(classification_report(y_true, y_pred, target_names=class_names))
+
+    cm = confusion_matrix(y_true, y_pred)
+    plt.figure(figsize=(6,5))
+    sns.heatmap(cm, annot=True, fmt='d', cmap="Blues",
+                xticklabels=class_names,
+                yticklabels=class_names)
+    plt.title("Confusion Matrix")
+    plt.xlabel("Predicted")
+    plt.ylabel("Actual")
+    plt.show()
+
+
+# ============================================================
+# 6. SAVE MODEL
+# ============================================================
+
+def save_model(model):
+    save_path = "resnet_cloud_model.pth"
+    torch.save(model.state_dict(), save_path)
+    print(f"Model saved at: {save_path}")
+
+
+# ============================================================
+# 7. PREDICT SINGLE IMAGE
+# ============================================================
+
+from PIL import Image
+
+def predict_image(image_path, model, transform, class_names):
+    model.eval()
+
+    image = Image.open(image_path).convert("RGB")
+    img_tensor = transform(image).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        outputs = model(img_tensor)
+        _, pred = torch.max(outputs, 1)
+
+    predicted_class = class_names[pred.item()]
+
+    plt.imshow(image)
+    plt.title(f"Predicted: {predicted_class}")
+    plt.axis("off")
+    plt.show()
+
+    print(f"Predicted Class: {predicted_class}")
+
+
+# ============================================================
+# 8. MAIN EXECUTION
+# ============================================================
+
+def main():
+    print("\nCreating model...")
+    model = create_resnet_model(num_classes=len(class_names))
+
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.fc.parameters(), lr=LEARNING_RATE)
+
+    print("\nStarting Training...")
+    train_model(model, train_loader, criterion, optimizer, NUM_EPOCHS)
+
+    print("\nEvaluating...")
+    evaluate_model(model, test_loader, class_names)
+
+    print("\nSaving model...")
+    save_model(model)
+
+    # AUTO-SELECT 1st image for prediction
+    example_image = os.path.join(TEST_DIR, class_names[0],
+                                 os.listdir(os.path.join(TEST_DIR, class_names[0]))[0])
+
+    print(f"\nRunning example prediction on: {example_image}")
+    predict_image(example_image, model, transform, class_names)
+
+
+if __name__ == "__main__":
+    main()
